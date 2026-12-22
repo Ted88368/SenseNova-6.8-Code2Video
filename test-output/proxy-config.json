@@ -1,0 +1,6 @@
+{
+  "upstream_url": "http://localhost:1234/v1",
+  "model": "sensenova-6.8-code2video-mlx",
+  "port": 3456,
+  "api_key": "lm-studio"
+}

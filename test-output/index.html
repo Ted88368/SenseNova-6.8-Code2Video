@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Orbit</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #000; overflow: hidden; }
+  canvas { display: block; width: 1920px; height: 1080px; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1920" height="1080"></canvas>
+<script>
+'use strict';
+const W = 1920, H = 1080, CX = 960, CY = 540;
+const DUR = 10;
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+// ---------- spec constants ----------
+const BG = '#0a0a12';
+const R_CORE = 12, R_HALO = 40;               // circle radius, halo extent
+const TRAIL_LEN = 1.5, N = 90;                // seconds of history, sample count
+const ORBITS = [
+  { color: '#00e5ff', r: 200, w: 1.2, a0: 0          },
+  { color: '#ff00e5', r: 320, w: 0.8, a0: 120 * Math.PI / 180 },
+  { color: '#ffd700', r: 450, w: 0.5, a0: 240 * Math.PI / 180 }
+];
+
+// ---------- glow sprites (pre-rendered once, deterministic) ----------
+function rgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function sprite(stops) {
+  const S = 128, c = document.createElement('canvas');
+  c.width = c.height = S;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+  for (const [o, col] of stops) g.addColorStop(o, col);
+  x.fillStyle = g;
+  x.fillRect(0, 0, S, S);
+  return c;
+}
+// draw a sprite so its 64-px edge maps to world radius `wr`
+function blit(img, x, y, wr, alpha) {
+  const s = 128 * wr / 64;
+  ctx.globalAlpha = alpha;
+  ctx.drawImage(img, x - s / 2, y - s / 2, s, s);
+}
+function rgba(hex, a) { const c = rgb(hex); return `rgba(${c[0]},${c[1]},${c[2]},${a})`; }
+const GLOWS = ORBITS.map(o => sprite([
+  [0.00, rgba(o.color, 1)], [0.10, rgba(o.color, 0.85)], [0.23, rgba(o.color, 0.55)],
+  [0.45, rgba(o.color, 0.18)], [0.72, rgba(o.color, 0.04)], [1.00, rgba(o.color, 0)]
+]));
+const BODIES = ORBITS.map(o => sprite([
+  [0.00, '#ffffff'], [0.11, '#ffffff'], [0.15, rgba(o.color, 1)], [0.23, rgba(o.color, 0.95)],
+  [0.40, rgba(o.color, 0.35)], [0.70, rgba(o.color, 0.08)], [1.00, rgba(o.color, 0)]
+]));
+const CORE_SPRITE = sprite([
+  [0.00, 'rgba(255,248,224,1)'], [0.08, 'rgba(255,248,224,0.95)'], [0.16, 'rgba(255,236,190,0.55)'],
+  [0.38, 'rgba(255,226,160,0.16)'], [0.70, 'rgba(255,214,150,0.04)'], [1.00, 'rgba(255,210,150,0)']
+]);
+
+// ---------- helpers ----------
+const smooth = x => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
+const angle = (o, t) => o.a0 + 2 * Math.PI * o.w * t;
+
+function drawTitle(t) {
+  let a;
+  if (t < 0.5) a = smooth(t / 0.5);
+  else if (t < 1.5) a = 1;
+  else if (t < 2.0) a = smooth((2.0 - t) / 0.5);
+  else a = 0;
+  if (a <= 0.0005) return;
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.font = '300 72px "Helvetica Neue", "Helvetica", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.globalAlpha = a * 0.82;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('Orbit', CX, CY);
+  ctx.restore();
+}
+
+function drawCenter(t) {
+  // gentle pulse, period 2.5 s, deterministic in t
+  const p = 0.5 - 0.5 * Math.cos(2 * Math.PI * t / 2.5);   // 0..1, starts at 0
+  const haloR = 58 * (1 + 0.22 * p);
+  blit(CORE_SPRITE, CX, CY, haloR, 0.75 + 0.2 * p);
+  blit(CORE_SPRITE, CX, CY, 12, 1);          // crisp warm-white dot
+}
+
+function drawOrbit(o, i, t) {
+  const dt = TRAIL_LEN / N;
+  ctx.globalCompositeOperation = 'lighter';
+  // trail: sample k sits dt*k seconds behind the head, fading linearly
+  for (let k = N - 1; k >= 1; k--) {
+    const tk = t - k * dt;
+    if (tk < 0) continue;                       // orbit fades in at start
+    const frac = 1 - k / N;                     // 1 at head → 0 at tail
+    const a = angle(o, tk);
+    const x = CX + o.r * Math.cos(a);
+    const y = CY + o.r * Math.sin(a);
+    const rad = 3 + 9 * frac * frac;            // tail thinner than head
+    ctx.globalAlpha = 0.42 * frac;
+    blit(GLOWS[i], x, y, rad + 22 * frac, 0.42 * frac);
+  }
+  // head: solid 12 px disc + 40 px halo
+  const a = angle(o, t);
+  const x = CX + o.r * Math.cos(a);
+  const y = CY + o.r * Math.sin(a);
+  ctx.globalAlpha = 1;
+  blit(BODIES[i], x, y, R_CORE + R_HALO, 1);
+}
+
+window.seek = function (t) {
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = BG;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.globalAlpha = 1;
+  drawCenter(t);
+  for (let i = 0; i < ORBITS.length; i++) drawOrbit(ORBITS[i], i, t);
+
+  ctx.globalAlpha = 1;
+  drawTitle(t);
+  return true;
+};
+
+document.fonts.ready.then(() => {
+  window.DUR = DUR;
+  window.READY = true;
+});
+</script>
+</body>
+</html>
